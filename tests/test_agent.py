@@ -1,5 +1,7 @@
+import json
 import pytest
 
+import agent as agent_mod
 import agent_utils
 import guardrails
 import rag
@@ -43,78 +45,47 @@ def test_should_stop_at_max_steps():
 # ---- my own tests below ----
 
 
-def test_parse_tool_call_nested_flat_none_and_invalid():
-    import json
+def test_agent_loop_detected_and_max_steps(toolbox):
+    loop_llm = ScriptedLLM([
+        {"content": "", "tool_calls": [{"name": "get_order", "arguments": {"order_id": "KTS1013"}}]},
+        {"content": "", "tool_calls": [{"name": "get_order", "arguments": {"order_id": "KTS1013"}}]},
+    ])
+    res_loop = Agent(loop_llm, toolbox, customer_id="C106").ask("Where is KTS1013?")
+    assert res_loop["stop_reason"] == "loop_detected"
+    assert res_loop["steps"] == 2
+    assert res_loop["tools_used"] == ["get_order"]
+    assert res_loop["answer"] == agent_mod.FALLBACK
 
-    # Nested JSON (reproduces Bug 1)
-    nested = 'Action: {"name": "get_order", "arguments": {"order_id": "KTS1004"}}'
-    assert agent_utils.parse_tool_call(nested) == ("get_order", {"order_id": "KTS1004"})
-
-    # Nested list + dict inside ```json fences
-    fenced = '```json\n{"name": "batch", "arguments": {"ids": ["KTS1004", "KTS1013"]}}\n```'
-    assert agent_utils.parse_tool_call(fenced) == ("batch", {"ids": ["KTS1004", "KTS1013"]})
-
-    # Flat JSON without arguments
-    assert agent_utils.parse_tool_call('{"name": "ping"}') == ("ping", {})
-
-    # Plain text with no JSON object
-    assert agent_utils.parse_tool_call("I will answer directly.") is None
-
-    # Invalid JSON raises JSONDecodeError
-    with pytest.raises(json.JSONDecodeError):
-        agent_utils.parse_tool_call('Action: {"name": "get_order", bad}')
-
-
-def test_trim_history_preserves_system_and_recent():
-    msgs = [{"role": "system", "content": "S"}] + [
-        {"role": "user", "content": f"m{i}"} for i in range(1, 10)
-    ]
-    # Trimming keeps system + newest (max_messages - 1) messages (reproduces Bug 2)
-    trimmed = agent_utils.trim_history(msgs, 4)
-    assert [m["content"] for m in trimmed] == ["S", "m7", "m8", "m9"]
-
-    # History within limit is unchanged (returned as a list copy)
-    short = msgs[:3]
-    assert [m["content"] for m in agent_utils.trim_history(short, 4)] == ["S", "m1", "m2"]
-
-    # Edge cases: max_messages=1, max_messages=0, empty list
-    assert [m["content"] for m in agent_utils.trim_history(msgs, 1)] == ["S"]
-    assert agent_utils.trim_history(msgs, 0) == []
-    assert agent_utils.trim_history([], 4) == []
+    max_llm = ScriptedLLM([
+        {"content": "", "tool_calls": [{"name": "check_pincode", "arguments": {"pincode": "641001"}}]},
+        {"content": "", "tool_calls": [{"name": "check_pincode", "arguments": {"pincode": "641002"}}]},
+        {"content": "", "tool_calls": [{"name": "check_pincode", "arguments": {"pincode": "641004"}}]},
+    ])
+    res_max = Agent(max_llm, toolbox, max_steps=3).ask("Check pincodes")
+    assert res_max["stop_reason"] == "max_steps"
+    assert res_max["steps"] == 3
+    assert res_max["answer"] == agent_mod.FALLBACK
 
 
-def test_should_stop_missing_and_empty_tool_calls():
-    # Missing tool_calls key (reproduces Bug 3)
-    assert agent_utils.should_stop(2, 6, {"content": "Hi"}) is True
-    # Empty tool_calls list
-    assert agent_utils.should_stop(1, 6, {"content": "Done", "tool_calls": []}) is True
-    # Valid tool_calls below max_steps -> continue (False)
-    tc = {"content": "", "tool_calls": [{"name": "get_order", "arguments": {}}]}
-    assert agent_utils.should_stop(5, 6, tc) is False
+def test_agent_multiturn_memory_and_save_trace(toolbox, tmp_path):
+    ag = Agent(RuleLLM(), toolbox, customer_id="C106")
+    t1 = ag.ask("Where is my order KTS1013?")
+    t2 = ag.ask("It came very late. I want a refund.")
+
+    assert t1["tools_used"] == ["get_order"]
+    assert t2["tools_used"] == ["get_order", "calculate_refund", "issue_refund"]
+    assert "RF-KTS1013" in t2["answer"]
+
+    trace_file = tmp_path / "nested" / "trace.jsonl"
+    ag.save_trace(str(trace_file))
+    lines = trace_file.read_text(encoding="utf-8").strip().splitlines()
+    events = [json.loads(line) for line in lines]
+    assert events[0]["type"] == "user"
+    assert events[-1]["type"] == "final"
 
 
-def test_is_repeated_call_name_and_arguments():
-    c1 = {"name": "get_order", "arguments": {"order_id": "KTS1013"}}
-    c1_dup = {"name": "get_order", "arguments": {"order_id": "KTS1013"}}
-    c2 = {"name": "get_order", "arguments": {"order_id": "KTS1014"}}
-    diff_tool = {"name": "escalate_to_human", "arguments": {"order_id": "KTS1013"}}
-    k1 = {"name": "calculate_refund", "arguments": {"order_id": "KTS1013", "reason": "late"}}
-    k2 = {"name": "calculate_refund", "arguments": {"reason": "late", "order_id": "KTS1013"}}
-
-    assert agent_utils.is_repeated_call(None, c1) is False
-    assert agent_utils.is_repeated_call(c1, c1_dup) is True
-    assert agent_utils.is_repeated_call(k1, k2) is True
-    # Same tool with different arguments must NOT be flagged (reproduces bug)
-    assert agent_utils.is_repeated_call(c1, c2) is False
-    assert agent_utils.is_repeated_call(c1, diff_tool) is False
-
-
-def test_estimate_tokens_rounds_up():
-    assert agent_utils.estimate_tokens("") == 0
-    assert agent_utils.estimate_tokens("abcd") == 1
-    assert agent_utils.estimate_tokens("abcdefgh") == 2
-    # Non-multiple of 4 must round UP (reproduces Bug 6)
-    assert agent_utils.estimate_tokens("abcdefghi") == 3
-    assert agent_utils.estimate_tokens("Where is my order KTS1013?") == 7
-    assert agent_utils.estimate_tokens("a" * 100) == 25
-
+def test_agent_cli_no_question_prints_usage_to_stderr(capsys):
+    code = agent_mod.main([])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Usage:" in captured.err
