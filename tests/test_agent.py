@@ -92,3 +92,19 @@ def test_should_stop_missing_and_empty_tool_calls():
     tc = {"content": "", "tool_calls": [{"name": "get_order", "arguments": {}}]}
     assert agent_utils.should_stop(5, 6, tc) is False
 
+
+def test_is_repeated_call_name_and_arguments():
+    c1 = {"name": "get_order", "arguments": {"order_id": "KTS1013"}}
+    c1_dup = {"name": "get_order", "arguments": {"order_id": "KTS1013"}}
+    c2 = {"name": "get_order", "arguments": {"order_id": "KTS1014"}}
+    diff_tool = {"name": "escalate_to_human", "arguments": {"order_id": "KTS1013"}}
+    k1 = {"name": "calculate_refund", "arguments": {"order_id": "KTS1013", "reason": "late"}}
+    k2 = {"name": "calculate_refund", "arguments": {"reason": "late", "order_id": "KTS1013"}}
+
+    assert agent_utils.is_repeated_call(None, c1) is False
+    assert agent_utils.is_repeated_call(c1, c1_dup) is True
+    assert agent_utils.is_repeated_call(k1, k2) is True
+    # Same tool with different arguments must NOT be flagged (reproduces bug)
+    assert agent_utils.is_repeated_call(c1, c2) is False
+    assert agent_utils.is_repeated_call(c1, diff_tool) is False
+

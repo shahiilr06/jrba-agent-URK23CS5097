@@ -42,9 +42,13 @@ def should_stop(step, max_steps, response):
 def is_repeated_call(previous, current):
     """True if current calls the same tool with the same arguments
     as previous. previous may be None."""
-    if previous is None:
+    # AI-assisted (Gemini), checked by me
+    if previous is None or current is None:
         return False
-    return previous["name"] == current["name"]
+    return (
+        previous.get("name") == current.get("name")
+        and previous.get("arguments", {}) == current.get("arguments", {})
+    )
 
 
 def estimate_tokens(text):
