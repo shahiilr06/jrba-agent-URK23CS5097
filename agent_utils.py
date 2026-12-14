@@ -36,7 +36,7 @@ def should_stop(step, max_steps, response):
     # AI-assisted (Gemini), checked by me
     if not response.get("tool_calls"):
         return True
-    return step > max_steps
+    return step >= max_steps
 
 
 def is_repeated_call(previous, current):
