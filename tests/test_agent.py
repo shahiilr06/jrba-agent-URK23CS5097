@@ -82,3 +82,13 @@ def test_trim_history_preserves_system_and_recent():
     assert agent_utils.trim_history(msgs, 0) == []
     assert agent_utils.trim_history([], 4) == []
 
+
+def test_should_stop_missing_and_empty_tool_calls():
+    # Missing tool_calls key (reproduces Bug 3)
+    assert agent_utils.should_stop(2, 6, {"content": "Hi"}) is True
+    # Empty tool_calls list
+    assert agent_utils.should_stop(1, 6, {"content": "Done", "tool_calls": []}) is True
+    # Valid tool_calls below max_steps -> continue (False)
+    tc = {"content": "", "tool_calls": [{"name": "get_order", "arguments": {}}]}
+    assert agent_utils.should_stop(5, 6, tc) is False
+
