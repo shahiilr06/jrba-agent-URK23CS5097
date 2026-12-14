@@ -41,3 +41,26 @@ def test_should_stop_at_max_steps():
 
 
 # ---- my own tests below ----
+
+
+def test_parse_tool_call_nested_flat_none_and_invalid():
+    import json
+
+    # Nested JSON (reproduces Bug 1)
+    nested = 'Action: {"name": "get_order", "arguments": {"order_id": "KTS1004"}}'
+    assert agent_utils.parse_tool_call(nested) == ("get_order", {"order_id": "KTS1004"})
+
+    # Nested list + dict inside ```json fences
+    fenced = '```json\n{"name": "batch", "arguments": {"ids": ["KTS1004", "KTS1013"]}}\n```'
+    assert agent_utils.parse_tool_call(fenced) == ("batch", {"ids": ["KTS1004", "KTS1013"]})
+
+    # Flat JSON without arguments
+    assert agent_utils.parse_tool_call('{"name": "ping"}') == ("ping", {})
+
+    # Plain text with no JSON object
+    assert agent_utils.parse_tool_call("I will answer directly.") is None
+
+    # Invalid JSON raises JSONDecodeError
+    with pytest.raises(json.JSONDecodeError):
+        agent_utils.parse_tool_call('Action: {"name": "get_order", bad}')
+
