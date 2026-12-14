@@ -64,3 +64,21 @@ def test_parse_tool_call_nested_flat_none_and_invalid():
     with pytest.raises(json.JSONDecodeError):
         agent_utils.parse_tool_call('Action: {"name": "get_order", bad}')
 
+
+def test_trim_history_preserves_system_and_recent():
+    msgs = [{"role": "system", "content": "S"}] + [
+        {"role": "user", "content": f"m{i}"} for i in range(1, 10)
+    ]
+    # Trimming keeps system + newest (max_messages - 1) messages (reproduces Bug 2)
+    trimmed = agent_utils.trim_history(msgs, 4)
+    assert [m["content"] for m in trimmed] == ["S", "m7", "m8", "m9"]
+
+    # History within limit is unchanged (returned as a list copy)
+    short = msgs[:3]
+    assert [m["content"] for m in agent_utils.trim_history(short, 4)] == ["S", "m1", "m2"]
+
+    # Edge cases: max_messages=1, max_messages=0, empty list
+    assert [m["content"] for m in agent_utils.trim_history(msgs, 1)] == ["S"]
+    assert agent_utils.trim_history(msgs, 0) == []
+    assert agent_utils.trim_history([], 4) == []
+
